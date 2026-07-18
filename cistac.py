@@ -1,7 +1,7 @@
 import pandas as pd
 
 class CiscenjePodataka:
-    def __init__(self, podaci):
+    def __init__(self, podaci: pd.DataFrame):
         self.df = podaci
 
 

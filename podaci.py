@@ -23,4 +23,26 @@ class Podaci:
         else:
             print("Nema podataka za prikaz.")
 
-    
+    def sacuvaj(self, putanja_za_cuvanje, bez_zaglavlja=False):
+        if self.df is None:
+            print("Nema podataka za čuvanje.")
+            return
+
+        header = not bez_zaglavlja
+
+        if putanja_za_cuvanje.endswith(".csv"):
+            self.df.to_csv(putanja_za_cuvanje, index=False, header=header)
+        elif putanja_za_cuvanje.endswith(".json"):
+            self.df.to_json(putanja_za_cuvanje, orient="records", indent=4)
+        elif putanja_za_cuvanje.endswith(".xlsx") or putanja_za_cuvanje.endswith(".xls"):
+            self.df.to_excel(putanja_za_cuvanje, index=False, header=header)
+        else:
+            # Ako ekstenzija nije navedena, podrazumevano čuvamo kao CSV
+            putanja_za_cuvanje += ".csv"
+            self.df.to_csv(putanja_za_cuvanje, index=False, header=header)
+            
+        if bez_zaglavlja:
+            print(f"Podaci uspešno sačuvani BEZ zaglavlja (samo redovi podataka) u: {putanja_za_cuvanje}")
+        else:
+            print(f"Podaci uspešno sačuvani u: {putanja_za_cuvanje}")
+

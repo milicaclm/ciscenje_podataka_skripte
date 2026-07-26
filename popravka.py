@@ -34,29 +34,57 @@ class Popravka:
         for kolona in kolone:
             if kolona not in self.podaci.columns:
                 raise ValueError(f"Kolona '{kolona}' ne postoji u DataFrame-u.")
-            neobradjeni = set(self.podaci[kolona].dropna().unique())
+            
+            # Uzimamo sve unikatne ne-prazne vrednosti u originalnom obliku
+            originalne_vrednosti = [str(x) for x in self.podaci[kolona].dropna().unique()]
+            
+            # Mapa iz male-slova varijante (stripovane) ka listi originalnih vrednosti
+            # npr. {"beograd": ["Beograd", "beograd", "BEOGRAD "]}
+            mapa_norm = {}
+            for orig in originalne_vrednosti:
+                norm = orig.strip().lower()
+                if norm not in mapa_norm:
+                    mapa_norm[norm] = []
+                mapa_norm[norm].append(orig)
+
+            neobradjeni_norm = set(mapa_norm.keys())
             skupljeni_klasteri = []
             ostale_vrednosti = []
 
-            while neobradjeni:
-                sidro = list(neobradjeni)[0]
+            while neobradjeni_norm:
+                sidro_norm = list(neobradjeni_norm)[0]
                 
-                slicni = process.extract(sidro, neobradjeni, score_cutoff=prag_slicnosti)
+                # Fuzzy poređenje nad mekim/normalizovanim slovima
+                slicni_norm = process.extract(sidro_norm, neobradjeni_norm, score_cutoff=prag_slicnosti)
                 
-                clanovi_klastera = [rezultat[0] for rezultat in slicni]
+                spojene_norm_varijacije = [rezultat[0] for rezultat in slicni_norm]
                 
-                if len(clanovi_klastera) > 1:
+                # Prikupljanje svih originalnih varijacija koje odgovaraju ovim norm vrednostima
+                svi_originalni_clanovi = []
+                for n_var in spojene_norm_varijacije:
+                    svi_originalni_clanovi.extend(mapa_norm[n_var])
+                
+                # Za glavnu vrednost biramo najučestaliju u podacima ili prvu sa velikim početnim slovom ako postoji
+                glavna_vrednost = mapa_norm[sidro_norm][0]
+                # Ako u istoj grupi postoji lepo formatirana verzija (npr. Beograd umesto beograd), preferiramo nju
+                for orig in svi_originalni_clanovi:
+                    if orig.istitle() or orig.isupper():
+                        glavna_vrednost = orig
+                        break
+
+                if len(svi_originalni_clanovi) > 1:
                     skupljeni_klasteri.append({
-                        "glavna_vrednost": sidro, 
-                        "slicne_varijacije": clanovi_klastera
+                        "glavna_vrednost": glavna_vrednost, 
+                        "slicne_varijacije": svi_originalni_clanovi
                     })
                 else:
-                    ostale_vrednosti.append(sidro)
+                    ostale_vrednosti.extend(svi_originalni_clanovi)
                 
-                neobradjeni -= set(clanovi_klastera)
+                neobradjeni_norm -= set(spojene_norm_varijacije)
             
             self.recnik_klastera[kolona] = skupljeni_klasteri
             self.recnik_ostalih[kolona] = ostale_vrednosti
+
 
 
     
@@ -66,6 +94,65 @@ class Popravka:
                 glavna_vrednost = klaster["glavna_vrednost"]
                 slicne_varijacije = klaster["slicne_varijacije"]
                 self.podaci[kolona] = self.podaci[kolona].replace(slicne_varijacije, glavna_vrednost)
+
+    def dodaj_ostalu_u_klaster(self, kolona, ostala_vrednost, glavna_vrednost_klastera):
+        if kolona not in self.recnik_klastera:
+            return False
+
+        # Pronađi klaster sa odgovarajućom glavnom vrednošću
+        target_klaster = None
+        for klaster in self.recnik_klastera[kolona]:
+            if klaster["glavna_vrednost"] == glavna_vrednost_klastera:
+                target_klaster = klaster
+                break
+
+        if target_klaster is not None:
+            if ostala_vrednost not in target_klaster["slicne_varijacije"]:
+                target_klaster["slicne_varijacije"].append(ostala_vrednost)
+            if kolona in self.recnik_ostalih and ostala_vrednost in self.recnik_ostalih[kolona]:
+                self.recnik_ostalih[kolona].remove(ostala_vrednost)
+            return True
+        return False
+
+    def dodaj_novi_klaster_iz_ostale(self, kolona, ostala_vrednost, nova_glavna_vrednost=None):
+        if kolona not in self.recnik_klastera:
+            self.recnik_klastera[kolona] = []
+
+        glavna = nova_glavna_vrednost if nova_glavna_vrednost else ostala_vrednost
+        novi_klaster = {
+            "glavna_vrednost": glavna,
+            "slicne_varijacije": [ostala_vrednost]
+        }
+        self.recnik_klastera[kolona].append(novi_klaster)
+        if kolona in self.recnik_ostalih and ostala_vrednost in self.recnik_ostalih[kolona]:
+            self.recnik_ostalih[kolona].remove(ostala_vrednost)
+        return True
+
+    def spoji_klastere(self, kolona, glavna1, glavna2, nova_glavna=None):
+        if kolona not in self.recnik_klastera:
+            return False, "Kolona ne postoji u rečniku klastera."
+
+        klaster1 = None
+        klaster2 = None
+
+        for k in self.recnik_klastera[kolona]:
+            if k["glavna_vrednost"] == glavna1:
+                klaster1 = k
+            elif k["glavna_vrednost"] == glavna2:
+                klaster2 = k
+
+        if not klaster1 or not klaster2:
+            return False, "Jedan ili oba klastera nisu pronađeni."
+
+        zajednicka_glavna = nova_glavna if nova_glavna else glavna1
+        nove_varijacije = list(set(klaster1["slicne_varijacije"] + klaster2["slicne_varijacije"]))
+
+        klaster1["glavna_vrednost"] = zajednicka_glavna
+        klaster1["slicne_varijacije"] = nove_varijacije
+
+        self.recnik_klastera[kolona].remove(klaster2)
+        return True, f"Uspešno spojeni klasteri '{glavna1}' i '{glavna2}' u '{zajednicka_glavna}'."
+
 
     def prikaz_klastera(self):
         for kolona, klasteri in self.recnik_klastera.items():
@@ -86,7 +173,44 @@ class Popravka:
         self.pripremljni_za_popravku = True
 
 
+    def test_formatiranje_teksta(self, kolona, regex_input, regex_output, broj_redova=5):
+        if kolona not in self.podaci.columns:
+            raise ValueError(f"Kolona '{kolona}' ne postoji u DataFrame-u.")
+        
+        originalne = self.podaci[kolona].dropna().astype(str)
+        # Nalaženje redova koji se stvarno menjaju pod ovim regexom
+        promenjene = originalne.str.replace(regex_input, regex_output, regex=True)
+        izmenjeni_mask = originalne != promenjene
+        
+        primeri_orig = originalne[izmenjeni_mask].head(broj_redova)
+        primeri_novi = promenjene[izmenjeni_mask].head(broj_redova)
+        
+        return list(zip(primeri_orig, primeri_novi)), izmenjeni_mask.sum()
+
     def formatiranje_teksta(self, kolona, regex_input, regex_output):
         if kolona not in self.podaci.columns:
             raise ValueError(f"Kolona '{kolona}' ne postoji u DataFrame-u.")
         self.podaci[kolona] = self.podaci[kolona].astype(str).str.replace(regex_input, regex_output, regex=True)
+
+
+    def test_primena_formule(self, nova_kolona, izraz_formule, broj_redova=5):
+        rezultat = eval(izraz_formule, {"df": self.podaci, "pd": pd})
+        if isinstance(rezultat, pd.Series):
+            return rezultat.head(broj_redova).to_list()
+        else:
+            return [rezultat] * min(broj_redova, len(self.podaci))
+
+    def primena_formule(self, nova_kolona, izraz_formule):
+        """
+        Primer: nova_kolona = 'Ukupno', izraz_formule = "df['Kolicina'] * df['Cena']"
+        """
+        try:
+            # Bezbednija eval konverzija sa df kao lokalnim imenom
+            self.podaci[nova_kolona] = eval(izraz_formule, {"df": self.podaci, "pd": pd})
+            print(f"Uspešno kreirana/izračunata kolona '{nova_kolona}'.")
+            return True
+        except Exception as e:
+            print(f"Greška pri izvršavanju formule '{izraz_formule}': {e}")
+            return False
+
+

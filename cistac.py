@@ -13,10 +13,11 @@ class CiscenjePodataka:
         self.df_clean = self.df.copy()
         
         if trim_polja:
-            self.df_clean = self.df_clean.apply(lambda x: x.str.strip() if x.dtype == "object" else x)
+            self.df_clean = self.df_clean.map(lambda x: x.strip() if isinstance(x,str) else x)
         if nedostajuce:
-            self.df_clean.dropna(how='all' if samo_prazne else 'any', inplace=True)
             self.df_clean.dropna(axis=1, how='all', inplace=True)
+            self.df_clean.dropna(how='all' if samo_prazne else 'any', inplace=True)
+            
         if duplikati:
             self.df_clean.drop_duplicates(inplace=True)
             

@@ -48,7 +48,9 @@ def meni_ciscenje(podaci_obj: Podaci):
                     samo_prazne=samo_prazne,
                     trim_polja=trim_polja
                 )
+                podaci_obj.sacuvaj_undo()
                 print("Čišćenje uspešno izvršeno!\n")
+
 
 
 def meni_popravka(podaci_obj: Podaci):
@@ -63,24 +65,24 @@ def meni_popravka(podaci_obj: Podaci):
                 "4. Spoji dva postojeća klastera",
                 "5. Izaberi/izmeni reperezentativnu vrednost za svaki klaster",
                 "6. Primeni popravku klastera na podatke",
-                "7. Formatiranje teksta pomoću Regex-a",
-                "8. Izračunavanje nove kolone pomoću formule",
-                "9. Prikazi trenutne klastere",
-                "10. Prikazi trenutne podatke",
-                "11. Nazad na glavni meni"
+                "7. Izračunavanje nove kolone pomoću formule",
+                "8. Prikazi trenutne klastere",
+                "9. Prikazi trenutne podatke",
+                "10. Nazad na glavni meni"
             ]
         ).ask()
 
-        if akcija is None or akcija.startswith("11."):
+        if akcija is None or akcija.startswith("10."):
             break
-        elif akcija.startswith("10."):
+        elif akcija.startswith("9."):
             print("\nTrenutni podaci:")
             podaci_obj.prikaz()
             print()
-        elif akcija.startswith("9."):
+        elif akcija.startswith("8."):
             print("\nTrenutni klasteri:")
             popravka.prikaz_klastera()
             print()
+
 
         elif akcija.startswith("1."):
             sve_kolone = list(podaci_obj.df.columns)
@@ -122,23 +124,146 @@ def meni_popravka(podaci_obj: Podaci):
                     print(f"Za kolonu '{kolona}' nema kreiranih klastera.")
                     continue
 
-                opcije_klastera = [k["glavna_vrednost"] for k in klasteri] + [" Preskoči ovu vrednost", " Prekini sređivanje za ovu kolonu"]
-                
+                list_ostale = list(ostale)
+                istorija_akcija = []  # Pamti izmene za Undo
+                idx = 0
+
                 print(f"\n--- Sređivanje ostalih vrednosti za kolonu: '{kolona}' ---")
-                for ostala in list(ostale):
+                while idx < len(list_ostale):
+                    ostala = list_ostale[idx]
+                    trenutni_klasteri = [k["glavna_vrednost"] for k in popravka.recnik_klastera.get(kolona, [])]
+                    
+                    choices = trenutni_klasteri + ["+ Napravi novi klaster od ove vrednosti", " Preskoči ovu vrednost"]
+                    if idx > 0:
+                        choices.append("↩ Nazad (Undo prethodni korak)")
+
                     izbor = questionary.select(
-                        f"Dodeli ostalu vrednost '{ostala}' klasteru (Enter za potvrdu):",
-                        choices=opcije_klastera
+                        f"[{idx+1}/{len(list_ostale)}] Dodeli ostalu vrednost '{ostala}' klasteru (Enter za potvrdu):",
+                        choices=choices
                     ).ask()
 
-                    if izbor is None or izbor == " Prekini sređivanje za ovu kolonu":
-                        print("Sređivanje za ovu kolonu prekinuto.")
+                    if izbor is None:
                         break
-                    elif izbor == " Preskoči ovu vrednost":
+
+                    if izbor == "↩ Nazad (Undo prethodni korak)":
+                        idx -= 1
+                        poslednja = istorija_akcija.pop()
+                        # Vraćanje stanja
+                        if poslednja["tip"] == "dodaj":
+                            # Vrati u ostale
+                            if poslednja["ostala"] not in popravka.recnik_ostalih[kolona]:
+                                popravka.recnik_ostalih[kolona].append(poslednja["ostala"])
+                            # Ukloni iz klastera
+                            for k in popravka.recnik_klastera[kolona]:
+                                if k["glavna_vrednost"] == poslednja["klaster"] and poslednja["ostala"] in k["slicne_varijacije"]:
+                                    k["slicne_varijacije"].remove(poslednja["ostala"])
+                        elif poslednja["tip"] == "novi":
+                            # Ukloni kreirani klaster
+                            popravka.recnik_klastera[kolona] = [k for k in popravka.recnik_klastera[kolona] if k["glavna_vrednost"] != poslednja["glavna"]]
+                            if poslednja["ostala"] not in popravka.recnik_ostalih[kolona]:
+                                popravka.recnik_ostalih[kolona].append(poslednja["ostala"])
+                        print(f"↩ Vraćeno unazad na prethodni korak za '{list_ostale[idx]}'.")
                         continue
+
+                    elif izbor == " Preskoči ovu vrednost":
+                        istorija_akcija.append({"tip": "preskoci", "ostala": ostala})
+                        idx += 1
+
+                    elif izbor == "+ Napravi novi klaster od ove vrednosti":
+                        naziv_izbor = questionary.select(
+                            f"Izaberite naziv reprezentativne vrednosti za novi klaster sa vrednošću '{ostala}':",
+                            choices=[f"Isti naziv ('{ostala}')", " Unesi novi naziv ručno"]
+                        ).ask()
+
+                        if naziv_izbor == " Unesi novi naziv ručno":
+                            novi_naziv = questionary.text("Unesite novi naziv reprezentativne vrednosti:").ask()
+                            glavna_v = novi_naziv if novi_naziv else ostala
+                        else:
+                            glavna_v = ostala
+
+                        popravka.dodaj_novi_klaster_iz_ostale(kolona, ostala, glavna_v)
+                        istorija_akcija.append({"tip": "novi", "ostala": ostala, "glavna": glavna_v})
+                        print(f"Uspešno kreiran novi klaster '{glavna_v}' sa vrednošću '{ostala}'.")
+                        idx += 1
+
                     else:
                         popravka.dodaj_ostalu_u_klaster(kolona, ostala, izbor)
+                        istorija_akcija.append({"tip": "dodaj", "ostala": ostala, "klaster": izbor})
                         print(f"Vrednost '{ostala}' uspešno dodata u klaster sa glavnom vrednošću '{izbor}'.")
+                        idx += 1
+
+                # Na samom kraju prolaza
+                if idx >= len(list_ostale) and len(list_ostale) > 0:
+                    while True:
+                        krajnji_potvrda = questionary.select(
+                            "\nZavršeni svi elementi u koloni. Šta želite da uradite?",
+                            choices=[" Potvrdi sve izmene za ovu kolonu", "↩ Undo (Vrati se na poslednju vrednost)"]
+                        ).ask()
+
+                        if krajnji_potvrda == "↩ Undo (Vrati se na poslednju vrednost)":
+                            idx -= 1
+                            poslednja = istorija_akcija.pop()
+                            if poslednja["tip"] == "dodaj":
+                                if poslednja["ostala"] not in popravka.recnik_ostalih[kolona]:
+                                    popravka.recnik_ostalih[kolona].append(poslednja["ostala"])
+                                for k in popravka.recnik_klastera[kolona]:
+                                    if k["glavna_vrednost"] == poslednja["klaster"] and poslednja["ostala"] in k["slicne_varijacije"]:
+                                        k["slicne_varijacije"].remove(poslednja["ostala"])
+                            elif poslednja["tip"] == "novi":
+                                popravka.recnik_klastera[kolona] = [k for k in popravka.recnik_klastera[kolona] if k["glavna_vrednost"] != poslednja["glavna"]]
+                                if poslednja["ostala"] not in popravka.recnik_ostalih[kolona]:
+                                    popravka.recnik_ostalih[kolona].append(poslednja["ostala"])
+                            print(f"↩ Vraćeno na poslednju vrednost '{list_ostale[idx]}'.")
+                            
+                            # Nastavak unutrašnje petlje
+                            while idx < len(list_ostale):
+                                ostala = list_ostale[idx]
+                                trenutni_klasteri = [k["glavna_vrednost"] for k in popravka.recnik_klastera.get(kolona, [])]
+                                choices = trenutni_klasteri + ["+ Napravi novi klaster od ove vrednosti", " Preskoči ovu vrednost"]
+                                if idx > 0:
+                                    choices.append("↩ Nazad (Undo prethodni korak)")
+
+                                izbor = questionary.select(
+                                    f"[{idx+1}/{len(list_ostale)}] Dodeli ostalu vrednost '{ostala}' klasteru (Enter za potvrdu):",
+                                    choices=choices
+                                ).ask()
+
+                                if izbor is None:
+                                    break
+                                if izbor == "↩ Nazad (Undo prethodni korak)":
+                                    idx -= 1
+                                    poslednja = istorija_akcija.pop()
+                                    if poslednja["tip"] == "dodaj":
+                                        if poslednja["ostala"] not in popravka.recnik_ostalih[kolona]:
+                                            popravka.recnik_ostalih[kolona].append(poslednja["ostala"])
+                                        for k in popravka.recnik_klastera[kolona]:
+                                            if k["glavna_vrednost"] == poslednja["klaster"] and poslednja["ostala"] in k["slicne_varijacije"]:
+                                                k["slicne_varijacije"].remove(poslednja["ostala"])
+                                    elif poslednja["tip"] == "novi":
+                                        popravka.recnik_klastera[kolona] = [k for k in popravka.recnik_klastera[kolona] if k["glavna_vrednost"] != poslednja["glavna"]]
+                                        if poslednja["ostala"] not in popravka.recnik_ostalih[kolona]:
+                                            popravka.recnik_ostalih[kolona].append(poslednja["ostala"])
+                                    continue
+                                elif izbor == " Preskoči ovu vrednost":
+                                    istorija_akcija.append({"tip": "preskoci", "ostala": ostala})
+                                    idx += 1
+                                elif izbor == "+ Napravi novi klaster od ove vrednosti":
+                                    naziv_izbor = questionary.select(
+                                        f"Izaberite naziv reprezentativne vrednosti za novi klaster sa vrednošću '{ostala}':",
+                                        choices=[f"Isti naziv ('{ostala}')", " Unesi novi naziv ručno"]
+                                    ).ask()
+                                    glavna_v = questionary.text("Unesite novi naziv:").ask() if naziv_izbor == " Unesi novi naziv ručno" else ostala
+                                    glavna_v = glavna_v if glavna_v else ostala
+                                    popravka.dodaj_novi_klaster_iz_ostale(kolona, ostala, glavna_v)
+                                    istorija_akcija.append({"tip": "novi", "ostala": ostala, "glavna": glavna_v})
+                                    idx += 1
+                                else:
+                                    popravka.dodaj_ostalu_u_klaster(kolona, ostala, izbor)
+                                    istorija_akcija.append({"tip": "dodaj", "ostala": ostala, "klaster": izbor})
+                                    idx += 1
+                        else:
+                            print("Sređivanje za kolonu potvrdjeno!")
+                            break
 
             print("\nSređivanje ostalih vrednosti završeno!\n")
 
@@ -178,7 +303,6 @@ def meni_popravka(podaci_obj: Podaci):
                 print("Nema kreiranih klastera za spajanje.\n")
                 continue
 
-            # Nalaženje kolona koje imaju bar 2 klastera
             kolone_sa_klasterima = [k for k, v in popravka.recnik_klastera.items() if len(v) >= 2]
             if not kolone_sa_klasterima:
                 print("Nijedna kolona nema više od jednog klastera za spajanje.\n")
@@ -233,15 +357,34 @@ def meni_popravka(podaci_obj: Podaci):
 
             print("\n--- Podešavanje reprezentativnih vrednosti po klasterima ---")
             for kolona, klasteri in popravka.recnik_klastera.items():
+                if not klasteri:
+                    continue
                 print(f"\nKolona: {kolona}")
-                for klaster in klasteri:
+                idx = 0
+                stari_glavne = [k["glavna_vrednost"] for k in klasteri]
+                
+                while idx < len(klasteri):
+                    klaster = klasteri[idx]
                     varijacije = klaster["slicne_varijacije"]
                     trenutna_glavna = klaster["glavna_vrednost"]
 
+                    choices = varijacije + [" Zadrži trenutnu", " Unesi novu vrednost ručno"]
+                    if idx > 0:
+                        choices.append("↩ Nazad (Undo prethodni korak)")
+
                     izbor_glavne = questionary.select(
-                        f"Izaberite novu reprezentativnu vrednost za klaster {varijacije} (Trenutno: '{trenutna_glavna}'):",
-                        choices=varijacije + [" Zadrži trenutnu", " Unesi novu vrednost ručno"]
+                        f"[{idx+1}/{len(klasteri)}] Izaberite novu reprezentativnu vrednost za klaster {varijacije} (Trenutno: '{trenutna_glavna}'):",
+                        choices=choices
                     ).ask()
+
+                    if izbor_glavne is None:
+                        break
+
+                    if izbor_glavne == "↩ Nazad (Undo prethodni korak)":
+                        idx -= 1
+                        klasteri[idx]["glavna_vrednost"] = stari_glavne[idx]
+                        print(f"↩ Vraćeno na prethodni klaster '{stari_glavne[idx]}'.")
+                        continue
 
                     if izbor_glavne == " Unesi novu vrednost ručno":
                         nova_custom = questionary.text("Unesite željenu novu reprezentativnu vrednost:").ask()
@@ -251,6 +394,14 @@ def meni_popravka(podaci_obj: Podaci):
                     elif izbor_glavne and izbor_glavne != " Zadrži trenutnu":
                         klaster["glavna_vrednost"] = izbor_glavne
                         print(f"Nova reprezentativna vrednost postavljena na: '{izbor_glavne}'")
+
+                    idx += 1
+
+                if idx >= len(klasteri) and len(klasteri) > 0:
+                    questionary.select(
+                        "\nPodešavanje reprezentativnih vrednosti završeno! Potvrdite izmene:",
+                        choices=[" Potvrdi sve izmene"]
+                    ).ask()
 
             print("\nPodešavanje reprezentativnih vrednosti završeno!\n")
 
@@ -271,62 +422,14 @@ def meni_popravka(podaci_obj: Podaci):
                             glavna = klaster["glavna_vrednost"]
                             varijacije = klaster["slicne_varijacije"]
                             podaci_obj.df[kolona] = podaci_obj.df[kolona].replace(varijacije, glavna)
+                    podaci_obj.sacuvaj_undo()
                     print(f"Popravka uspešno primenjena za kolone: {', '.join(izabrane_za_popravku)}\n")
 
-        elif akcija.startswith("7."):
-
-            sve_kolone = list(podaci_obj.df.columns)
-            izabrana_kolona = questionary.select(
-                "Izaberite kolonu nad kojom želite Regex zamenu teksta:",
-                choices=sve_kolone + [" Odustani"]
-            ).ask()
-
-            if izabrana_kolona and izabrana_kolona != " Odustani":
-                while True:
-                    regex_input = questionary.text("Unesite Regex uzorak za traženje (npr. [0-9]+ ili [^a-zA-Z0-9]):").ask()
-                    if not regex_input:
-                        print("Regex uzorak nije unet. Operacija otkazana.\n")
-                        break
-
-                    regex_output = questionary.text("Unesite tekst zamene (ostavite prazno za brisanje):").ask()
-                    regex_output = regex_output if regex_output is not None else ""
-
-                    try:
-                        primeri, ukupno_izmena = popravka.test_formatiranje_teksta(izabrana_kolona, regex_input, regex_output)
-                    except Exception as e:
-                        print(f"Greška pri testiranju Regex-a: {e}\n")
-                        continue
-
-                    print(f"\n--- PREGLED REGEX IZMENA (Ukupno redova za izmenu: {ukupno_izmena}) ---")
-                    if primeri:
-                        print("Primeri izmena u podacima (Pre -> Posle):")
-                        for starii, novii in primeri:
-                            print(f"  '{starii}'  --->  '{novii}'")
-                    else:
-                        print("Nijedan red u koloni ne mečuje ovaj Regex uzorak!")
-
-                    potvrda = questionary.select(
-                        "\nŠta želite da uradite sa ovim Regex-om?",
-                        choices=[
-                            " Primeni izmene na podatke",
-                            " Izmeni Regex uzorak / tekst zamene",
-                            " Odustani bez promena"
-                        ]
-                    ).ask()
-
-                    if potvrda is None or potvrda.startswith(" Odustani"):
-                        print("Regex zamena otkazana.\n")
-                        break
-                    elif potvrda.startswith(" Izmeni"):
-                        continue
-                    elif potvrda.startswith(" Primeni"):
-                        popravka.formatiranje_teksta(izabrana_kolona, regex_input, regex_output)
-                        print(f"Regex zamena uspešno primenjena nad kolonom '{izabrana_kolona}'! ({ukupno_izmena} redova izmenjeno)\n")
-                        break
 
 
         elif akcija.startswith("7."):
             nova_kolona = questionary.text("Unesite ime nove (ili postojeće) kolone za rezultat formule:").ask()
+
             if nova_kolona:
                 while True:
                     print("\nPrimeri formula:")
@@ -367,6 +470,7 @@ def meni_popravka(podaci_obj: Podaci):
                         continue
                     elif potvrda.startswith(" Primeni"):
                         popravka.primena_formule(nova_kolona, izraz)
+                        podaci_obj.sacuvaj_undo()
                         print(f"Kolona '{nova_kolona}' uspešno izračunata i dodata u podatke!\n")
                         break
 
@@ -382,20 +486,34 @@ def meni_statistika(podaci_obj: Podaci):
         akcija = questionary.select(
             "MENI - STATISTIKA I ANALIZA:",
             choices=[
-                "1. Izaberi i prikaži analize (Opisna, Korelacija, Distribucija)",
-                "2. Ukloni autlajere (skraćivanje na IQR granice)",
-                "3. Prikazi trenutne podatke",
-                "4. Nazad na glavni meni"
+                "1. Ručno definiši numeričke i kategorijske kolone",
+                "2. Izaberi i prikaži analize (Opisna, Korelacija, Distribucija)",
+                "3. Ukloni autlajere (skraćivanje na IQR granice)",
+                "4. Prikazi trenutne podatke",
+                "5. Nazad na glavni meni"
             ]
         ).ask()
 
-        if akcija is None or akcija.startswith("4."):
+        if akcija is None or akcija.startswith("5."):
             break
-        elif akcija.startswith("3."):
+        elif akcija.startswith("4."):
             print("\nTrenutni podaci:")
             podaci_obj.prikaz()
             print()
         elif akcija.startswith("1."):
+            sve_kolone = list(podaci_obj.df.columns)
+            izabrane_numericke = questionary.checkbox(
+                "Izaberite NUMERIČKE kolone (sve ostale kolone će automatski postati KATEGORIJSKE):",
+                choices=[questionary.Choice(c, checked=(c in stat.numeric_columns)) for c in sve_kolone]
+            ).ask()
+
+            if izabrane_numericke is not None:
+                stat = Statistika(podaci_obj.df, numeric_columns=izabrane_numericke)
+                print(f"\nUspešno definisane kolone!")
+                print(f" - Numeričke kolone ({len(stat.numeric_columns)}): {stat.numeric_columns}")
+                print(f" - Kategorijske kolone ({len(stat.categorical_columns)}): {stat.categorical_columns}\n")
+
+        elif akcija.startswith("2."):
             izabrane_analize = questionary.checkbox(
                 "Izaberite statističke prikaze (Razmaknica za označavanje, Enter za potvrdu):",
                 choices=[
@@ -404,6 +522,7 @@ def meni_statistika(podaci_obj: Podaci):
                     questionary.Choice("Distribucija kategorijskih kolona", checked=False)
                 ]
             ).ask()
+
 
             if izabrane_analize:
                 print("\n--- REZULTATI STATISTIKE ---")
@@ -414,11 +533,42 @@ def meni_statistika(podaci_obj: Podaci):
                 if "Distribucija kategorijskih kolona" in izabrane_analize:
                     stat.prikazi_distribuciju_kategorickih()
                 print("-----------------------------\n")
-        elif akcija.startswith("2."):
-            potvrda = questionary.confirm("Da li ste sigurni da želite da uklonite autlajere?").ask()
-            if potvrda:
-                stat.ukloni_outlayere()
-                print("Autlajeri uspešno obrađeni!\n")
+        elif akcija.startswith("3."):
+            if not stat.numeric_columns:
+                print("Nema dostupnih numeričkih kolona za obradu autlajera.\n")
+                continue
+
+            akcije_recnik = {"ukloni": [], "označi": [], "ograniči": []}
+            
+            print("\n--- OBRADA AUTLAJERA (IQR metoda) ---")
+            for kolona in stat.numeric_columns:
+                izbor_akcije = questionary.select(
+                    f"Izaberite akciju za autlajere u koloni '{kolona}':",
+                    choices=[
+                        " Preskoči ovu kolonu",
+                        " Ukloni (briše redove sa autlajerima)",
+                        " Označi (dodaje novu True/False kolonu)",
+                        " Ograniči (skraćuje vrednosti na IQR granice)"
+                    ]
+                ).ask()
+
+                if izbor_akcije is None or izbor_akcije.startswith(" Preskoči"):
+                    continue
+                elif izbor_akcije.startswith(" Ukloni"):
+                    akcije_recnik["ukloni"].append(kolona)
+                elif izbor_akcije.startswith(" Označi"):
+                    akcije_recnik["označi"].append(kolona)
+                elif izbor_akcije.startswith(" Ograniči"):
+                    akcije_recnik["ograniči"].append(kolona)
+
+            # Ako je bar jedna kolona odabrana za obradu
+            if any(len(v) > 0 for v in akcije_recnik.values()):
+                stat.IQR_autlajeri(akcije=akcije_recnik)
+                podaci_obj.sacuvaj_undo()
+                print("Obrada autlajera uspešno završena!\n")
+            else:
+                print("Nijedna akcija nije izabrana.\n")
+
 
 
 def glavni_meni():

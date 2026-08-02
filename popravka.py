@@ -31,9 +31,12 @@ class Popravka:
 
 
     def napravi_klastere(self, *kolone, prag_slicnosti=75):
+        self.recnik_klastera = {}
+        self.recnik_ostalih = {}
         for kolona in kolone:
             if kolona not in self.podaci.columns:
                 raise ValueError(f"Kolona '{kolona}' ne postoji u DataFrame-u.")
+
             
             # Uzimamo sve unikatne ne-prazne vrednosti u originalnom obliku
             originalne_vrednosti = [str(x) for x in self.podaci[kolona].dropna().unique()]
@@ -157,11 +160,19 @@ class Popravka:
     def prikaz_klastera(self):
         for kolona, klasteri in self.recnik_klastera.items():
             print(f"\nKolona: {kolona}")
+            serija_kolone = self.podaci[kolona].astype(str) if kolona in self.podaci.columns else None
             for klaster in klasteri:
-                print(f"  Glavna vrednost: {klaster['glavna_vrednost']}")
-                print(f"  Slične varijacije: {klaster['slicne_varijacije']}")
+                glavna_vrednost = klaster["glavna_vrednost"]
+                varijacije = klaster["slicne_varijacije"]
+                
+                # Prebrojavanje redova iz originalne tabele koji se ujedučavaju ovim klasterom
+                broj_elemenata = serija_kolone.isin(varijacije).sum() if serija_kolone is not None else 0
+                
+                print(f"  Glavna vrednost: '{glavna_vrednost}' (Ukupno redova u tabeli: {broj_elemenata})")
+                print(f"  Slične varijacije: {varijacije}")
             if kolona in self.recnik_ostalih:
                 print(f"  Ostale vrednosti: {self.recnik_ostalih[kolona]}")
+
 
     def priprema_za_popravku(self, glavne_vrednosti: dict):
         for kolona, vrednosti in glavne_vrednosti.items():
@@ -171,26 +182,6 @@ class Popravka:
                 if klaster["glavna_vrednost"] in vrednosti:
                     klaster["glavna_vrednost"] = vrednosti[klaster["glavna_vrednost"]]
         self.pripremljni_za_popravku = True
-
-
-    def test_formatiranje_teksta(self, kolona, regex_input, regex_output, broj_redova=5):
-        if kolona not in self.podaci.columns:
-            raise ValueError(f"Kolona '{kolona}' ne postoji u DataFrame-u.")
-        
-        originalne = self.podaci[kolona].dropna().astype(str)
-        # Nalaženje redova koji se stvarno menjaju pod ovim regexom
-        promenjene = originalne.str.replace(regex_input, regex_output, regex=True)
-        izmenjeni_mask = originalne != promenjene
-        
-        primeri_orig = originalne[izmenjeni_mask].head(broj_redova)
-        primeri_novi = promenjene[izmenjeni_mask].head(broj_redova)
-        
-        return list(zip(primeri_orig, primeri_novi)), izmenjeni_mask.sum()
-
-    def formatiranje_teksta(self, kolona, regex_input, regex_output):
-        if kolona not in self.podaci.columns:
-            raise ValueError(f"Kolona '{kolona}' ne postoji u DataFrame-u.")
-        self.podaci[kolona] = self.podaci[kolona].astype(str).str.replace(regex_input, regex_output, regex=True)
 
 
     def test_primena_formule(self, nova_kolona, izraz_formule, broj_redova=5):
@@ -211,6 +202,23 @@ class Popravka:
             return True
         except Exception as e:
             print(f"Greška pri izvršavanju formule '{izraz_formule}': {e}")
+            return False
+
+
+    def standardizacija_razlicitih_datuma(self, kolona, format_datuma="%Y-%m-%d"):
+        """
+        Standardizuje datume u zadatoj koloni na određeni format.
+        Primer: format_datuma = "%d.%m.%Y" za format "31.12.2023"
+        """
+        if kolona not in self.podaci.columns:
+            raise ValueError(f"Kolona '{kolona}' ne postoji u DataFrame-u.")
+        
+        try:
+            self.podaci[kolona] = pd.to_datetime(self.podaci[kolona], errors='coerce').dt.strftime(format_datuma)
+            print(f"Kolona '{kolona}' je standardizovana na format '{format_datuma}'.")
+            return True
+        except Exception as e:
+            print(f"Greška pri standardizaciji datuma u koloni '{kolona}': {e}")
             return False
 
 
